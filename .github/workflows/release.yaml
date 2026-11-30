@@ -7,7 +7,7 @@ name: Release
 # Optional: secret GPG_PRIVATE_KEY (ASCII-armored, no passphrase) to sign the repo.
 on:
   schedule:
-    - cron: "17 */6 * * *"
+    - cron: "17 3 * * *"
   workflow_dispatch:
     inputs:
       force:
