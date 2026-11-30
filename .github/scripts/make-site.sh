@@ -33,6 +33,8 @@ RuntimeRepo=https://dl.flathub.org/repo/flathub.flatpakrepo
 $gpg_line
 REF
 
+refs=$(ostree refs --repo="$site/repo" | sed -n 's|^app/org.signal.Signal/x86_64/||p' | sed 's|.*|<li><code>&</code></li>|')
+
 cat > "$site/index.html" <<HTML
 <!doctype html>
 <meta charset="utf-8">
@@ -44,4 +46,6 @@ flatpak install --user signal-unofficial org.signal.Signal
 flatpak update
 </pre>
 <p>Or: <code>flatpak install --user $base/signal.flatpakref</code></p>
+<p>Available branches (install with <code>org.signal.Signal//BRANCH</code>):</p>
+<ul>$refs</ul>
 HTML
