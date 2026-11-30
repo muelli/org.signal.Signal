@@ -41,7 +41,10 @@ jobs:
 
       # Bumps Signal-Desktop, node-sqlcipher, RingRTC and libsignal tags/commits
       # per the x-checker-data in the manifest; commits locally, no PR.
+      # With no newer Signal-Desktop, the dependent json checkers see an empty
+      # $parent.new.tag and 404, failing the step although nothing is wrong.
       - uses: docker://ghcr.io/flathub/flatpak-external-data-checker:latest
+        continue-on-error: true
         env:
           GIT_AUTHOR_NAME: Flatpak External Data Checker
           GIT_COMMITTER_NAME: Flatpak External Data Checker
