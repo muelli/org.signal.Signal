@@ -56,6 +56,14 @@ jobs:
         run: |
           sudo chown -R "$(id -u):$(id -g)" .
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          # WebRTC pins follow the RingRTC tag but have no x-checker-data.
+          pip install -q pyyaml
+          python3 .github/scripts/bump-webrtc.py
+          if ! git diff --quiet; then
+            git -c user.name="Flatpak External Data Checker" \
+                -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+                commit -qam "Update WebRTC to match RingRTC"
+          fi
           if [ "$(git rev-parse HEAD)" != "${{ steps.before.outputs.sha }}" ]; then
             git push origin "HEAD:${BRANCH}"
           fi
