@@ -121,6 +121,9 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
 
+      - name: Install flatpak-builder-lint
+        run: flatpak install --user -y flathub org.flatpak.Builder
+
       - name: Import signing key
         id: gpg
         env:
@@ -133,6 +136,17 @@ jobs:
             echo "fpr=$fpr" >> "$GITHUB_OUTPUT"
           fi
 
+      # Lint results are informational; they never fail the build.
+      - name: Lint manifest
+        continue-on-error: true
+        run: |
+          {
+            echo '### flatpak-builder-lint: manifest'
+            echo '```'
+            flatpak run --command=flatpak-builder-lint org.flatpak.Builder manifest org.signal.Signal.yaml || true
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Build
         run: |
           sign=()
@@ -142,6 +156,16 @@ jobs:
             --repo=repo "${sign[@]}" builddir org.signal.Signal.yaml
           flatpak build-update-repo --prune --prune-depth=1 "${sign[@]}" \
             --title="Signal Desktop (unofficial)" repo
+
+      - name: Lint repo
+        continue-on-error: true
+        run: |
+          {
+            echo '### flatpak-builder-lint: repo'
+            echo '```'
+            flatpak run --command=flatpak-builder-lint org.flatpak.Builder repo repo || true
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Build bundle
         run: |
