@@ -229,6 +229,8 @@ jobs:
 
   deploy:
     needs: [check, build]
+    # Explicit: the implicit success() also fails on the skipped regenerate job upstream of build.
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
