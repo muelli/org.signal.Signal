@@ -196,8 +196,8 @@ modules:
       # moves, so the checker below cannot be left to bump it unattended.
       - type: git
         url: https://github.com/signalapp/Signal-Desktop.git
-        tag: v8.36.0
-        commit: 9825e3d4dd695eb1231f84f3598fdd4ee75416f7
+        tag: v8.37.0
+        commit: e94e95ec9507b91625ef7ea211331042af35ad6d
         x-checker-data:
           type: git
           # Stable releases only; beta tags look like v8.28.0-beta.3.
@@ -240,8 +240,8 @@ modules:
       # own checksums; rust-toolchain fitness is checked at build time.
       - type: git
         url: https://github.com/signalapp/ringrtc.git
-        commit: bdbb0dd1b9f418850dfe1fa3cd4b1c2b1123436f
-        tag: v2.74.0
+        commit: 1c386d798525564b273bc300d84088de567b8b3f
+        tag: v2.75.0
         dest: ringrtc-src
         x-checker-data:
           type: json
@@ -263,8 +263,8 @@ modules:
       # @signalapp/libsignal-client, built from source instead of using its prebuilt.
       - type: git
         url: https://github.com/signalapp/libsignal.git
-        commit: 850942581c06fa65c0323fd52029afa02fa1a1ba
-        tag: v0.106.2
+        commit: 8be00c282001caa3585d18de0f044c6d500348ab
+        tag: v0.108.0
         dest: libsignal-src
         x-checker-data:
           type: json
