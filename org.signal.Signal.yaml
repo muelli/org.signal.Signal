@@ -196,8 +196,8 @@ modules:
       # moves, so the checker below cannot be left to bump it unattended.
       - type: git
         url: https://github.com/signalapp/Signal-Desktop.git
-        tag: v8.36.0
-        commit: 9825e3d4dd695eb1231f84f3598fdd4ee75416f7
+        tag: v8.37.0
+        commit: e94e95ec9507b91625ef7ea211331042af35ad6d
         x-checker-data:
           type: git
           # Stable releases only; beta tags look like v8.28.0-beta.3.
@@ -243,8 +243,8 @@ modules:
       # own checksums; rust-toolchain fitness is checked at build time.
       - type: git
         url: https://github.com/signalapp/ringrtc.git
-        commit: bdbb0dd1b9f418850dfe1fa3cd4b1c2b1123436f
-        tag: v2.74.0
+        commit: 1c386d798525564b273bc300d84088de567b8b3f
+        tag: v2.75.0
         dest: ringrtc-src
         x-checker-data:
           type: json
@@ -254,20 +254,20 @@ modules:
           tag-query: '"v" + .dependencies["@signalapp/ringrtc"]'
           version-query: '$tag | ltrimstr("v")'
       - type: file
-        url: https://build-artifacts.signal.org/libraries/webrtc-8037b-linux-x64-release.tar.bz2
-        sha256: fb527e47a59d88873c69062eae36baeef6cc0d03a0a25c745284f0b424565dce
+        url: https://build-artifacts.signal.org/libraries/webrtc-8037e-linux-x64-release.tar.bz2
+        sha256: 6c2a8e1d86c86968dcb3f64b32a554711e1f716fd18f02f5af655f741c5735da
         dest-filename: webrtc.tar.bz2
         only-arches: [x86_64]
       - type: file
-        url: https://build-artifacts.signal.org/libraries/webrtc-8037b-linux-arm64-release.tar.bz2
-        sha256: 81e0bc50af59de8631d125a39137ca0328d21613e9fbb752860d597eb25916d9
+        url: https://build-artifacts.signal.org/libraries/webrtc-8037e-linux-arm64-release.tar.bz2
+        sha256: 02d5b6476cbd3277c196e64e03ac0705e421299da77caccddf77ee85b7115a54
         dest-filename: webrtc.tar.bz2
         only-arches: [aarch64]
       # @signalapp/libsignal-client, built from source instead of using its prebuilt.
       - type: git
         url: https://github.com/signalapp/libsignal.git
-        commit: 850942581c06fa65c0323fd52029afa02fa1a1ba
-        tag: v0.106.2
+        commit: 8be00c282001caa3585d18de0f044c6d500348ab
+        tag: v0.108.0
         dest: libsignal-src
         x-checker-data:
           type: json
