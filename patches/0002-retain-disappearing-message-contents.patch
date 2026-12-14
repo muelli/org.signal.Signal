@@ -1,0 +1,348 @@
+From 492cc214bf3cf21d7c22b0a79ca8e8c570602a82 Mon Sep 17 00:00:00 2001
+From: Tobias Mueller <muelli@cryptobitch.de>
+Date: Mon, 14 Dec 2026 07:03:19 +0000
+Subject: [PATCH] Retain the contents of disappearing messages, dimmed
+
+When a disappearing message's timer runs out, keep its contents instead of
+removing the row and its attachment files, and render it dimmed above a
+"Disappeared (kept on this device)" notice, like the deleted and view-once
+messages.
+
+The expiration service now erases such messages with a new 'disappearing' reason
+instead of calling removeMessagesById. That reason drops expirationStartTimestamp
+and expireTimer, which the expiresAt column is derived from, so the message is not
+picked up for expiry again. Only incoming and outgoing content is retained; timer
+updates, calls, group changes and already-erased messages are removed as before.
+Messages that were retained after a delete or view-once but still carry a timer
+have the timer cleared rather than being removed, so the earlier retention is not
+undone when their timer expires.
+
+Like the other retained messages, the contents are local-only and are not part of
+a backup.
+
+Note: this deliberately ignores the sender's chosen disappearing message timer.
+---
+ _locales/en/messages.json                     |  4 ++
+ ts/components/conversation/Message.dom.tsx    | 22 ++++--
+ ts/model-types.std.ts                         |  3 +
+ .../expiringMessagesDeletion.preload.ts       | 39 +++++++++--
+ ts/state/selectors/message.preload.ts         |  2 +
+ ts/test-node/types/MessageErase_test.std.ts   | 68 +++++++++++++++++++
+ ts/types/Message.std.ts                       | 30 +++++++-
+ ts/util/cleanup.preload.ts                    |  1 +
+ 8 files changed, 155 insertions(+), 14 deletions(-)
+ create mode 100644 ts/test-node/types/MessageErase_test.std.ts
+
+diff --git a/_locales/en/messages.json b/_locales/en/messages.json
+index bdd23e7..704266c 100644
+--- a/_locales/en/messages.json
++++ b/_locales/en/messages.json
+@@ -4334,6 +4334,10 @@
+     "messageformat": "Update Signal",
+     "description": "Text for a button which will take user to Signal download page"
+   },
++  "icu:Message--retained--disappeared": {
++    "messageformat": "Disappeared (kept on this device)",
++    "description": "Notice shown above a message whose disappearing message timer ran out, but whose contents this build kept"
++  },
+   "icu:Message--tap-to-view--viewed": {
+     "messageformat": "Viewed",
+     "description": "Text shown on messages with individual timers, after user has viewed it"
+diff --git a/ts/components/conversation/Message.dom.tsx b/ts/components/conversation/Message.dom.tsx
+index 3583b34..394056a 100644
+--- a/ts/components/conversation/Message.dom.tsx
++++ b/ts/components/conversation/Message.dom.tsx
+@@ -310,6 +310,8 @@ export type PropsData = {
+   // True when the message was erased but we kept its contents on disk; the body and
+   // attachments render as normal, dimmed, with a notice explaining what happened.
+   retainedAfterErase?: boolean;
++  // Like retainedAfterErase, but the disappearing message timer ran out.
++  retainedAfterExpiry?: boolean;
+   deletedForEveryoneByAdmin?: {
+     conversationId: string;
+     title: string;
+@@ -2396,19 +2398,31 @@ export class Message extends PureComponent<Props, State> {
+   // delete-for-everyone and the view-once family, so deletedForEveryone tells the
+   // two apart.
+   #renderRetainedNotice(): JSX.Element | null {
+-    const { deletedForEveryone, i18n, retainedAfterErase } = this.props;
++    const {
++      deletedForEveryone,
++      i18n,
++      retainedAfterErase,
++      retainedAfterExpiry,
++    } = this.props;
+ 
+     if (!retainedAfterErase) {
+       return null;
+     }
+ 
++    let text: JSX.Element | string;
++    if (retainedAfterExpiry) {
++      text = i18n('icu:Message--retained--disappeared');
++    } else if (deletedForEveryone) {
++      text = this.#getDeletedForEveryoneText();
++    } else {
++      text = i18n('icu:Message--tap-to-view--viewed');
++    }
++
+     return (
+       <div className="module-message__retained-notice" dir="auto">
+         <AxoSymbol.InlineGlyph symbol="x-circle" label={null} />
+         &nbsp;
+-        {deletedForEveryone
+-          ? this.#getDeletedForEveryoneText()
+-          : i18n('icu:Message--tap-to-view--viewed')}
++        {text}
+       </div>
+     );
+   }
+diff --git a/ts/model-types.std.ts b/ts/model-types.std.ts
+index 28cd7a7..8e1cabe 100644
+--- a/ts/model-types.std.ts
++++ b/ts/model-types.std.ts
+@@ -210,6 +210,9 @@ export type MessageAttributesType = {
+   // locally (see RETAIN_CONTENTS_ERASE_REASONS). The message body/attachments are
+   // still present and should be rendered, dimmed, instead of a tombstone.
+   retainedAfterErase?: boolean;
++  // Set alongside retainedAfterErase when the message was kept after its disappearing
++  // message timer ran out, rather than after a delete or a view-once consumption.
++  retainedAfterExpiry?: boolean;
+   isTapToViewInvalid?: boolean;
+   isViewOnce?: boolean;
+   editHistory?: ReadonlyArray<EditHistoryType>;
+diff --git a/ts/services/expiringMessagesDeletion.preload.ts b/ts/services/expiringMessagesDeletion.preload.ts
+index 68e7696..aac2d02 100644
+--- a/ts/services/expiringMessagesDeletion.preload.ts
++++ b/ts/services/expiringMessagesDeletion.preload.ts
+@@ -9,7 +9,11 @@ import { clearTimeoutIfNecessary } from '../util/clearTimeoutIfNecessary.std.ts'
+ import { sleep } from '../util/sleep.std.ts';
+ import { SECOND } from '../util/durations/index.std.ts';
+ import { MessageModel } from '../models/messages.dom.ts';
+-import { cleanupMessages } from '../util/cleanup.preload.ts';
++import {
++  cleanupMessages,
++  eraseMessageContents,
++} from '../util/cleanup.preload.ts';
++import { shouldRetainOnExpiry } from '../types/Message.std.ts';
+ import { drop } from '../util/drop.std.ts';
+ 
+ const { debounce } = lodash;
+@@ -38,17 +42,38 @@ class ExpiringMessagesDeletionService {
+       const messageIds: Array<string> = [];
+       const inMemoryMessages: Array<MessageModel> = [];
+ 
+-      messages.forEach(dbMessage => {
++      for (const dbMessage of messages) {
+         const message = window.MessageCache.register(
+           new MessageModel(dbMessage)
+         );
+-        messageIds.push(message.id);
+         inMemoryMessages.push(message);
+-      });
+ 
+-      await DataWriter.removeMessagesById(messageIds, {
+-        cleanupMessages,
+-      });
++        if (shouldRetainOnExpiry(message.attributes)) {
++          // Keep the contents and render them dimmed instead of removing the row.
++          // oxlint-disable-next-line no-await-in-loop
++          await eraseMessageContents(message, 'disappearing');
++        } else if (
++          message.get('retainedAfterErase') ||
++          message.get('retainedAfterExpiry')
++        ) {
++          // Already retained (e.g. deleted for everyone) but its timer is still
++          // set: stop the timer instead of removing what we deliberately kept.
++          message.set({
++            expirationStartTimestamp: undefined,
++            expireTimer: undefined,
++          });
++          // oxlint-disable-next-line no-await-in-loop
++          await window.MessageCache.saveMessage(message.attributes);
++        } else {
++          messageIds.push(message.id);
++        }
++      }
++
++      if (messageIds.length > 0) {
++        await DataWriter.removeMessagesById(messageIds, {
++          cleanupMessages,
++        });
++      }
+ 
+       inMemoryMessages.forEach(message => {
+         log.info('Message expired', {
+diff --git a/ts/state/selectors/message.preload.ts b/ts/state/selectors/message.preload.ts
+index 54c70ab..8ae7023 100644
+--- a/ts/state/selectors/message.preload.ts
++++ b/ts/state/selectors/message.preload.ts
+@@ -1043,6 +1043,7 @@ const getPropsForMessage = (
+   // to the props only -- isTapToView() itself still reports the truth to the backup
+   // exporter, the deletion service and the SQL layer.
+   const retainedAfterErase = Boolean(message.retainedAfterErase);
++  const retainedAfterExpiry = Boolean(message.retainedAfterExpiry);
+   const isMessageTapToView = isTapToView(message) && !retainedAfterErase;
+   const activeCallConversationId = activeCall?.conversationId;
+ 
+@@ -1126,6 +1127,7 @@ const getPropsForMessage = (
+     conversationType: isGroup ? 'group' : 'direct',
+     deletedForEveryone: message.deletedForEveryone || false,
+     retainedAfterErase,
++    retainedAfterExpiry,
+     deletedForEveryoneByAdmin: getDeletedForEveryoneByAdmin(message, {
+       conversationSelector,
+       contactNameColors,
+diff --git a/ts/test-node/types/MessageErase_test.std.ts b/ts/test-node/types/MessageErase_test.std.ts
+new file mode 100644
+index 0000000..46d63dd
+--- /dev/null
++++ b/ts/test-node/types/MessageErase_test.std.ts
+@@ -0,0 +1,68 @@
++// Copyright 2026 Signal Messenger, LLC
++// SPDX-License-Identifier: AGPL-3.0-only
++
++import { assert } from 'chai';
++
++import {
++  getMessageAttrsToPreserveAfterErase,
++  shouldRetainContentsAfterErase,
++  shouldRetainOnExpiry,
++} from '../../types/Message.std.ts';
++
++describe('Message erase behavior', () => {
++  describe('shouldRetainContentsAfterErase', () => {
++    it('retains contents for disappearing messages', () => {
++      assert.isTrue(shouldRetainContentsAfterErase('disappearing'));
++    });
++
++    it('still erases unsupported messages', () => {
++      assert.isFalse(shouldRetainContentsAfterErase('unsupported-message'));
++    });
++  });
++
++  describe('getMessageAttrsToPreserveAfterErase', () => {
++    it('drops the timer fields for disappearing messages so they stop expiring', () => {
++      const preserved = getMessageAttrsToPreserveAfterErase('disappearing');
++      assert.notInclude(preserved, 'expirationStartTimestamp');
++      assert.notInclude(preserved, 'expireTimer');
++      assert.include(preserved, 'body');
++      assert.include(preserved, 'retainedAfterExpiry');
++    });
++
++    it('keeps the timer fields for other reasons', () => {
++      const preserved = getMessageAttrsToPreserveAfterErase(
++        'delete-for-everyone'
++      );
++      assert.include(preserved, 'expirationStartTimestamp');
++      assert.include(preserved, 'expireTimer');
++    });
++  });
++
++  describe('shouldRetainOnExpiry', () => {
++    it('retains incoming and outgoing content', () => {
++      assert.isTrue(shouldRetainOnExpiry({ type: 'incoming' }));
++      assert.isTrue(shouldRetainOnExpiry({ type: 'outgoing' }));
++    });
++
++    it('does not retain notifications and other non-content messages', () => {
++      assert.isFalse(shouldRetainOnExpiry({ type: 'timer-notification' }));
++      assert.isFalse(shouldRetainOnExpiry({ type: 'call-history' }));
++      assert.isFalse(shouldRetainOnExpiry({ type: 'group-v2-change' }));
++    });
++
++    it('does not retain timer updates or already-erased messages', () => {
++      assert.isFalse(
++        shouldRetainOnExpiry({
++          type: 'incoming',
++          expirationTimerUpdate: {
++            expireTimer: undefined,
++            fromSync: false,
++          } as never,
++        })
++      );
++      assert.isFalse(
++        shouldRetainOnExpiry({ type: 'incoming', isErased: true })
++      );
++    });
++  });
++});
+diff --git a/ts/types/Message.std.ts b/ts/types/Message.std.ts
+index f990e70..8e352a0 100644
+--- a/ts/types/Message.std.ts
++++ b/ts/types/Message.std.ts
+@@ -10,7 +10,8 @@ export type EraseMessageReasonType =
+   | 'view-once-expired'
+   | 'view-once-sent'
+   | 'unsupported-message'
+-  | 'delete-for-everyone';
++  | 'delete-for-everyone'
++  | 'disappearing';
+ 
+ export function getMentionsRegex(): RegExp {
+   return /\uFFFC/g;
+@@ -29,6 +30,7 @@ const VIEW_ONCE_REASONS = new Set<EraseMessageReasonType>([
+ const RETAIN_CONTENTS_ERASE_REASONS = new Set<EraseMessageReasonType>([
+   ...VIEW_ONCE_REASONS,
+   'delete-for-everyone',
++  'disappearing',
+ ]);
+ 
+ export function shouldRetainContentsAfterErase(
+@@ -37,6 +39,27 @@ export function shouldRetainContentsAfterErase(
+   return RETAIN_CONTENTS_ERASE_REASONS.has(reason);
+ }
+ 
++// A message that disappeared keeps its contents but must stop being picked up by the
++// expiration query (expiresAt is derived from these two), or it would be erased again
++// every time the check runs.
++const stopsExpiring = (reason: EraseMessageReasonType): 'preserve' | 'erase' =>
++  reason === 'disappearing' ? 'erase' : 'preserve';
++
++// Only real conversation content is worth retaining when its timer runs out; timer
++// updates, group changes, calls and the like are removed as before.
++export function shouldRetainOnExpiry(
++  message: Pick<
++    MessageAttributesType,
++    'type' | 'isErased' | 'expirationTimerUpdate'
++  >
++): boolean {
++  return (
++    (message.type === 'incoming' || message.type === 'outgoing') &&
++    !message.isErased &&
++    !message.expirationTimerUpdate
++  );
++}
++
+ const retainable = (reason: EraseMessageReasonType): 'preserve' | 'erase' =>
+   shouldRetainContentsAfterErase(reason) ? 'preserve' : 'erase';
+ 
+@@ -63,10 +86,11 @@ const messageAttributesEraseBehavior: Record<
+   editMessageReceivedAtMs: 'preserve',
+   editMessageTimestamp: 'preserve',
+   errors: 'preserve',
+-  expirationStartTimestamp: 'preserve',
+-  expireTimer: 'preserve',
++  expirationStartTimestamp: stopsExpiring,
++  expireTimer: stopsExpiring,
+   isErased: 'preserve',
+   retainedAfterErase: 'preserve',
++  retainedAfterExpiry: 'preserve',
+   isTapToViewInvalid: 'preserve',
+   isViewOnce: 'preserve',
+   readAt: 'preserve',
+diff --git a/ts/util/cleanup.preload.ts b/ts/util/cleanup.preload.ts
+index 721f213..8bed49c 100644
+--- a/ts/util/cleanup.preload.ts
++++ b/ts/util/cleanup.preload.ts
+@@ -84,6 +84,7 @@ export async function eraseMessageContents(
+     ...preservedAttributes,
+     isErased: true,
+     ...(retainContents ? { retainedAfterErase: true } : {}),
++    ...(reason === 'disappearing' ? { retainedAfterExpiry: true } : {}),
+     ...additionalProperties,
+   });
+ 
+-- 
+2.43.0
+
